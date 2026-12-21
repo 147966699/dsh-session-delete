@@ -58,3 +58,4 @@ DSH 0.3.0-rc.4 只支持归档、不支持删除。这个插件在当前用户 p
 - `client.js`：Client 侧，注册已归档会话的菜单项和确认弹窗。
 - `cordis.patch.yml`：插件清单入口。
 - `locale/`、`icon.svg`、`docs/DETAIL.md`：插件管理器展示信息。
+- `docs/MAINTAINING.zh.md`：中文维护说明（流程图、改哪里、出问题看哪里、JS 小抄）。

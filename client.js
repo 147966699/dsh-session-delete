@@ -5,7 +5,10 @@
  * confirmation dialog that requires an explicit acknowledgement, then calls
  * the owner-only Host route and lets the normal Workspace follow feed remove
  * the row.
+ *
+ * 中文维护说明（流程图、改哪里、排错）：docs/MAINTAINING.zh.md
  */
+// 浏览器端入口：DSH 用 __ModuleLoader__ 加载 client.js，不是普通 import。
 window.__ModuleLoader__.load({
   id: '@local/dsh-session-delete',
   factory(require) {
@@ -53,6 +56,7 @@ window.__ModuleLoader__.load({
       errUnknownResult: 'The DSH Host returned no readable result, so the outcome is unknown. Refresh and check whether the session is still there.',
     }
 
+    // 菜单和弹窗是两个组件，共用一个手写的小状态仓库。
     let state = { pending: null, notice: null }
     const listeners = new Set()
     let noticeTimer = undefined
@@ -81,6 +85,7 @@ window.__ModuleLoader__.load({
       update({ pending: null, notice: null })
     }
 
+    // 把 Host 返回的 error 代码翻译成当前语言的提示。
     function messageForFailure(t, body) {
       const code = body && typeof body.error === 'string' ? body.error : 'delete-failed'
       if (code === 'not-archived') return t('errNotArchived')
@@ -90,6 +95,7 @@ window.__ModuleLoader__.load({
       return t('errDeleteFailed', { message: (body && body.message) || code })
     }
 
+    // 只负责 POST { sessionId } 给 Host，并解析它返回的 { ok, error, message }。
     async function deleteSession(sessionId, t) {
       const url = new URL('/api/dsh-session-delete/delete', document.baseURI)
       const carrier = globalThis.__DSH_TRANSPORT__?.fetch ?? globalThis.fetch.bind(globalThis)
@@ -115,6 +121,7 @@ window.__ModuleLoader__.load({
       return body
     }
 
+    // 侧栏菜单项：只对已归档会话显示；点击后打开确认框。
     function DeleteMenuItem(props) {
       const archived = props.useWorkspaces(snapshot => snapshot.archivedSessionIds.includes(props.sessionId))
       const [, setMenuOpen] = props.useMenuOpenState()
@@ -148,6 +155,7 @@ window.__ModuleLoader__.load({
       }, t('menu'))
     }
 
+    // 浮层确认框：必须勾选确认；删除中按钮变成 disabled。
     function DeleteOverlay(props) {
       const [snapshot, setSnapshot] = React.useState(getState)
       const [acknowledged, setAcknowledged] = React.useState(false)
@@ -248,6 +256,7 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null, dialog, notice)
     }
 
+    // Client 插件入口：注册菜单项和确认框到 DSH 预留的插槽。
     return {
       inject: ['slots', 'locale', 'sessions'],
       apply(ctx) {
@@ -255,6 +264,7 @@ window.__ModuleLoader__.load({
         const refreshSessionList = () => ctx.sessions.refresh()
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-session-delete: locale')
         ctx.effect(() => disposeStore, 'dsh-session-delete: dialog state')
+        // 菜单项注册在会话菜单插槽里；确认框注册在全局浮层插槽里。
         ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
           name: 'sidebar.workspaces.session.menu.item',
           id: 'dsh-session-delete.menu',
