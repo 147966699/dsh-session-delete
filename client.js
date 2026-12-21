@@ -173,6 +173,16 @@ window.__ModuleLoader__.load({
           await deleteSession(pending.sessionId, t)
           setBusy(false)
           notifyDeleted(pending.title, t)
+          // The Host detaches the live Session before replying, so its
+          // `api-session/removed` feed normally updates the list first. Pull
+          // the Host-authoritative list once more for cold Sessions and for a
+          // Client that missed the event; deleting already succeeded, so a
+          // failed redundant refresh must not turn into a fake error dialog.
+          try {
+            await props.refreshSessionList?.()
+          } catch {
+            // Leave the successful deletion result intact.
+          }
         } catch (failure) {
           setBusy(false)
           setError(failure instanceof Error ? failure.message : t('errNetwork'))
@@ -239,9 +249,10 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'sessions'],
       apply(ctx) {
         const t = ctx.locale.bind(NS)
+        const refreshSessionList = () => ctx.sessions.refresh()
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-session-delete: locale')
         ctx.effect(() => disposeStore, 'dsh-session-delete: dialog state')
         ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
@@ -256,7 +267,7 @@ window.__ModuleLoader__.load({
           id: 'dsh-session-delete.overlay',
           order: 900,
           locale: NS,
-          inject: () => ({ t }),
+          inject: () => ({ t, refreshSessionList }),
         }, DeleteOverlay))
       },
     }

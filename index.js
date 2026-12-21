@@ -4,8 +4,10 @@
  * DSH 0.3.0-rc.4 deliberately has no Session deletion API. This local
  * extension adds one owner-only HTTP route for the Client menu item. It:
  *   1. refuses anything that is not archived or still has running work;
- *   2. removes the Session from the Workspace and from the archive set;
- *   3. deletes its Session log directory and projection-cache record.
+ *   2. stops its idle live Agent and detaches the live Session, so Session
+ *      Controller's normal `api-session/removed` feed updates Clients at once;
+ *   3. removes the Session from the Workspace and from the archive set;
+ *   4. deletes its Session log directory and projection-cache record.
  *
  * The route is exact (`connection.fetch.register`), so the connection layer
  * only admits the owner Peer, exactly like the shipped chat-export route.
@@ -21,6 +23,7 @@ export const inject = [
   'workspaceRegistry',
   'sessionPersistence',
   'agents',
+  'sessions',
   'sessionProjectionCache',
 ]
 
@@ -114,6 +117,31 @@ async function deleteArchivedSession(ctx, sessionId) {
   }
 
   const workspaces = registry.list().filter(workspace => workspace.sessionIds.includes(sessionId))
+  const liveSession = ctx.sessions.get(sessionId)
+  const storeEntry = liveSession === undefined
+    ? undefined
+    : ctx.sessions.store?.get?.(sessionId)
+  if (liveSession !== undefined
+      && (storeEntry === undefined
+        || storeEntry.session !== liveSession
+        || typeof storeEntry.detach !== 'function')) {
+    // Session Store has no public detach-by-id. Refuse before changing any
+    // durable state rather than deleting the file and leaving a ghost row.
+    return failure(500, 'delete-failed', 'The live session cannot be unloaded from the in-memory Session store.')
+  }
+
+  // An archived Session may still have an idle live Agent. A disposed-cause
+  // cancel keeps it from waking again; wait for that to settle before detaching
+  // the Session underneath it.
+  if (liveAgent !== undefined) {
+    liveAgent.cancel({ kind: 'disposed' }, { keepInbox: true })
+    await liveAgent.whenIdle()
+  }
+  if (liveSession !== undefined) {
+    // Fire-and-forget listeners react to `session/disposed`; flush while the
+    // Session is still store-owned so its log is durable before teardown.
+    await ctx.sessions.flush(liveSession)
+  }
 
   // Take the Session out of the archived set first, then out of its
   // Workspace(s). Both are public Workspace entity/registry operations and
@@ -124,19 +152,25 @@ async function deleteArchivedSession(ctx, sessionId) {
     await workspace.detachSession(sessionId)
   }
 
-  // The projection cache is private state in this DSH version; its owning
-  // service has no public delete method. Removing its record is important:
-  // otherwise a title/projection snapshot would remain on disk after the log
-  // is gone. The optional chain keeps this plugin harmless if a later DSH
-  // changes that private shape; the persisted log is still removed below.
+  if (liveSession !== undefined) {
+    // Emits `session/disposed` through the Session Store's own detach path.
+    // Session Controller forwards that as the `api-session/removed` Remote
+    // event, which is the message that removes the sidebar row. Without this
+    // the file is gone but Session Query still lists the live Session, so the
+    // Client shows it under “未分组” until the app exits.
+    storeEntry.detach()
+  }
+
+  // Clear the projection cache AFTER detaching above: its `session/disposed`
+  // listener schedules one final async cache write. This delete is queued
+  // behind that write on the storage domain's write chain, so it removes the
+  // final record instead of racing it.
   let cacheCleared = false
   try {
     const table = ctx.sessionProjectionCache?.table
-    if (table !== undefined && typeof table.get === 'function' && table.get(sessionId) !== undefined) {
-      if (typeof table.delete === 'function') {
-        await table.delete(sessionId)
-        cacheCleared = true
-      }
+    if (table !== undefined && typeof table.delete === 'function') {
+      await table.delete(sessionId)
+      cacheCleared = true
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -149,6 +183,9 @@ async function deleteArchivedSession(ctx, sessionId) {
   const after = await ctx.sessionPersistence.stat(sessionId)
   if (after !== undefined) {
     return failure(500, 'delete-failed', 'The session log is still visible after deletion.')
+  }
+  if (ctx.sessions.get(sessionId) !== undefined) {
+    return failure(500, 'delete-failed', 'The session is still live in the Session store after deletion.')
   }
 
   return json(200, { ok: true, sessionId, cacheCleared })

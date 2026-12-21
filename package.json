@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-delete",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "为已归档的 DSH 会话提供带确认的永久删除入口。",
