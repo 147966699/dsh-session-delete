@@ -1,0 +1,47 @@
+{
+  "name": "@local/dsh-session-delete",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "为已归档的 DSH 会话提供带确认的永久删除入口。",
+  "license": "MIT",
+  "author": "x-cc",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/147966699/dsh-session-delete.git"
+  },
+  "homepage": "https://github.com/147966699/dsh-session-delete#readme",
+  "bugs": {
+    "url": "https://github.com/147966699/dsh-session-delete/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "session-management"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

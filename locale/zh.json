@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "永久删除会话",
+    "description": "为已归档的 DSH 会话增加带确认的永久删除入口。",
+    "detail": "docs/DETAIL.md"
+  }
+}

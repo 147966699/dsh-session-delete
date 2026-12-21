@@ -1,0 +1,155 @@
+/**
+ * Host half of the "permanently delete an archived Session" extension.
+ *
+ * DSH 0.3.0-rc.4 deliberately has no Session deletion API. This local
+ * extension adds one owner-only HTTP route for the Client menu item. It:
+ *   1. refuses anything that is not archived or still has running work;
+ *   2. removes the Session from the Workspace and from the archive set;
+ *   3. deletes its Session log directory and projection-cache record.
+ *
+ * The route is exact (`connection.fetch.register`), so the connection layer
+ * only admits the owner Peer, exactly like the shipped chat-export route.
+ */
+
+import { rm } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
+
+const ROUTE = '/api/dsh-session-delete/delete'
+
+export const inject = [
+  'connection',
+  'workspaceRegistry',
+  'sessionPersistence',
+  'agents',
+  'sessionProjectionCache',
+]
+
+function json(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  })
+}
+
+function failure(status, error, message) {
+  return json(status, { ok: false, error, message })
+}
+
+export function apply(ctx) {
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: ROUTE,
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: request => handleDelete(ctx, request),
+  }), 'dsh-session-delete: owner-only delete route')
+}
+
+async function handleDelete(ctx, request) {
+  let body
+  try {
+    body = await request.json()
+  } catch {
+    return failure(400, 'bad-request', 'The request body is not JSON.')
+  }
+  const sessionId = body && typeof body.sessionId === 'string' ? body.sessionId : ''
+  if (sessionId.length === 0) {
+    return failure(400, 'bad-request', 'sessionId is required.')
+  }
+
+  try {
+    return await deleteArchivedSession(ctx, sessionId)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    ctx.logger?.warn?.(`dsh-session-delete: failed to delete ${sessionId}: ${message}`)
+    return failure(500, 'delete-failed', message)
+  }
+}
+
+async function deleteArchivedSession(ctx, sessionId) {
+  const registry = ctx.workspaceRegistry
+  if (!registry.archivedSessionIds.includes(sessionId)) {
+    return failure(409, 'not-archived', 'Only archived sessions can be deleted here.')
+  }
+
+  // Ask the same providers used by normal archiving whether anything is
+  // still running for this session (jobs, schedules, subagents, ...).
+  // An archived Session may still have an idle Agent object in memory: DSH
+  // keeps live Agents until the app exits even after they leave the sidebar.
+  // Idle is fine; only actual activity blocks deletion.
+  try {
+    const activity = await ctx.waterfall(
+      'workspace/session-activity',
+      { sessionId },
+      () => Promise.resolve([]),
+    )
+    if (activity.length > 0) {
+      return failure(409, 'active', 'The session still has running work.')
+    }
+  } catch (error) {
+    // An unavailable activity provider must not make a destructive action
+    // look safe.
+    const message = error instanceof Error ? error.message : String(error)
+    return failure(503, 'activity-check-failed', `Could not confirm the session is idle: ${message}`)
+  }
+
+  const liveAgent = ctx.agents.get(sessionId)
+  if (liveAgent !== undefined) {
+    await liveAgent.whenIdle()
+  }
+
+  const snapshot = await ctx.sessionPersistence.stat(sessionId)
+  if (snapshot === undefined) {
+    return failure(404, 'not-found', 'The session log was not found.')
+  }
+  const location = snapshot.location
+  if (location === undefined || location.kind !== 'jsonl' || typeof location.path !== 'string') {
+    return failure(500, 'delete-failed', 'The session log has no deletable location.')
+  }
+  const sessionDir = dirname(location.path)
+  if (basename(sessionDir) !== sessionId) {
+    return failure(500, 'delete-failed', 'Refusing to delete an unexpected path.')
+  }
+
+  const workspaces = registry.list().filter(workspace => workspace.sessionIds.includes(sessionId))
+
+  // Take the Session out of the archived set first, then out of its
+  // Workspace(s). Both are public Workspace entity/registry operations and
+  // publish through the normal workspace follow feed, so the sidebar updates
+  // without reloading DSH.
+  await registry.unarchiveSession(sessionId)
+  for (const workspace of workspaces) {
+    await workspace.detachSession(sessionId)
+  }
+
+  // The projection cache is private state in this DSH version; its owning
+  // service has no public delete method. Removing its record is important:
+  // otherwise a title/projection snapshot would remain on disk after the log
+  // is gone. The optional chain keeps this plugin harmless if a later DSH
+  // changes that private shape; the persisted log is still removed below.
+  let cacheCleared = false
+  try {
+    const table = ctx.sessionProjectionCache?.table
+    if (table !== undefined && typeof table.get === 'function' && table.get(sessionId) !== undefined) {
+      if (typeof table.delete === 'function') {
+        await table.delete(sessionId)
+        cacheCleared = true
+      }
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    ctx.logger?.warn?.(`dsh-session-delete: projection cache cleanup failed for ${sessionId}: ${message}`)
+  }
+
+  await rm(sessionDir, { recursive: true, force: true })
+
+  // Verify against the backend's own observer before reporting success.
+  const after = await ctx.sessionPersistence.stat(sessionId)
+  if (after !== undefined) {
+    return failure(500, 'delete-failed', 'The session log is still visible after deletion.')
+  }
+
+  return json(200, { ok: true, sessionId, cacheCleared })
+}

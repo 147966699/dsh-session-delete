@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Delete archived sessions",
+    "description": "Adds a confirmed permanent-delete action for archived DSH sessions.",
+    "detail": "docs/DETAIL.md"
+  }
+}
